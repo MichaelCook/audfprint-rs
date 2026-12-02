@@ -135,19 +135,29 @@ Options: `--density` (default 20; production uses 100),
 for match and 1 for add/new, as Python defaults it), `--match-win`
 (2), `--min-count` (5), `--max-matches` (1), `--search-depth`
 (100), `--time-quantile` (0.05), `--find-time-range`,
-`--sortbytime`, `--verbose` (1). Accepted but ignored:
-`--maxtimebits`, `--maxtime`, `--hashbits`, `--bucketsize`,
-`--ncores` (single-threaded), `--exact-count` (only the
-approximate counts are implemented, which is what production
-uses). Passing one prints a warning to stderr, so an option
-that has no effect is never silent. `precompute`, `merge`, and
-`newmerge` are not implemented.
+`--sortbytime`, `--verbose` (1). Some options are accepted but
+ignored, and some commands are not implemented — see
+"Not implemented" below.
 
 Audio is decoded with symphonia (mp3, wav, ...) and resampled to
 11025 Hz mono with rubato, instead of shelling to ffmpeg. The
 samples differ from ffmpeg's in the last bits, so a few borderline
 peaks flip and the hash counts differ by ~0.25% on MP3 -- but the
 spans agree within 0.2 s (see Validation).
+
+## Not implemented
+
+What this deliberately leaves out:
+
+- `precompute`, `merge`, and `newmerge` are not implemented.
+- These options are accepted but ignored (each prints a stderr
+  warning): `--maxtimebits`, `--maxtime`, `--hashbits`,
+  `--bucketsize`, `--ncores` (single-threaded), `--exact-count`
+  (only the approximate match counts are implemented).
+- The sqlite store is a new format: it cannot read Python
+  audfprint's pickled `.db` files, and there is no migration path.
+  Re-fingerprint to populate a new database.
+- Pruning is left to the caller (see "The store" above).
 
 ## License
 
