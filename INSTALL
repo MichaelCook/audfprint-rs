@@ -1,0 +1,2 @@
+#!/bin/bash
+exec cargo install "$@" --path . --root ~/.local

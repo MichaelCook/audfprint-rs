@@ -1,0 +1,24 @@
+[package]
+name = "audfprint-rs"
+version = "0.1.0"
+edition = "2021"
+authors = ["Michael Cook"]
+description = "Rust rewrite of audfprint: audio fingerprinting for podcast ad detection"
+license = "MIT"
+repository = "https://github.com/MichaelCook/audfprint-rs"
+
+[dependencies]
+rustfft = "6"
+# Pinned to versions that build on rustc 1.75 (the apt toolchain);
+# cargo 1.93 builds the same lock file.
+rusqlite = { version = "0.31", features = ["bundled"] }
+# The default features omit mp3; the bundle adds the mp3 format
+# reader + decoder, which is what podcast files are.
+symphonia = { version = "0.5", features = ["mp3"] }
+rubato = "0.16"
+# encoding_rs >= 0.8.36 needs edition 2024 (cargo 1.85+); symphonia pulls
+# it in for metadata, so pin the last edition-2018 release.
+encoding_rs = "=0.8.35"
+
+[dev-dependencies]
+base64 = "0.22"
