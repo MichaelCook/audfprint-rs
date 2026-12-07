@@ -198,6 +198,14 @@ impl Matcher {
             results.sort_by(|a, b| b.mode_skew.cmp(&a.mode_skew));
         }
         results.truncate(self.max_returns);
+        // A match refreshes the stored track's `added_at`, so a
+        // clip that keeps matching does not expire (see
+        // `Store::touch_tracks`). Only the reported matches are
+        // refreshed.
+        let mut ids: Vec<i64> = results.iter().map(|m| m.track_id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        store.touch_tracks(&ids)?;
         Ok(results)
     }
 
@@ -295,6 +303,39 @@ mod tests {
         // 500 + 10 = 510 .. 500 + 189 = 689.
         assert_eq!(m.min_time, 510);
         assert_eq!(m.max_time, 689);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A match refreshes the matched track's `added_at`, so a clip
+    /// that keeps matching does not expire. `added_at` is not
+    /// exposed on TrackInfo, so the test reads it through a direct
+    /// connection to the database file.
+    #[test]
+    fn match_refreshes_added_at() {
+        let path = tmp_db("match-touch");
+        let mut store = Store::create(&path, 11025).unwrap();
+        let stored: Vec<(i32, i32)> = (0..200).map(|t| (t, 1000 + t)).collect();
+        store.add_track("ref.mp3", &stored).unwrap();
+        let tracks = store.list_tracks().unwrap();
+        let id = tracks[0].id;
+        // Backdate the track.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute("UPDATE tracks SET added_at = 1000 WHERE id = ?1", [id])
+            .unwrap();
+        drop(conn);
+        let query: Vec<(i32, i32)> = (500..700).map(|t| (t, 1000 + (t - 500))).collect();
+        let results = matcher().match_hashes(&mut store, &query, &tracks).unwrap();
+        assert_eq!(results.len(), 1);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let added_at: i64 = conn
+            .query_row(
+                "SELECT added_at FROM tracks WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(added_at > 1000);
+        drop(conn);
         let _ = std::fs::remove_file(&path);
     }
 
