@@ -11,7 +11,12 @@
 //! Schema:
 //!   meta   -- key/value: format version, samplerate.
 //!   tracks -- one row per stored track: the name (the path passed to
-//!             `add`, as Python stores it), the hash count, the add time.
+//!             `add`, as Python stores it), the hash count, and
+//!             `added_at`, the time the track was last seen. The name
+//!             is historical: a match refreshes it (see
+//!             `touch_tracks`), so it means "last added or matched",
+//!             and the caller's 30-day pruning reads it as the
+//!             last-seen time.
 //!   hashes -- one row per (hash, track, time); WITHOUT ROWID so the
 //!             rows live in the (hash, track_id, time) B-tree itself,
 //!             with no separate rowid table. Times are full frame
@@ -34,6 +39,14 @@ use std::path::Path;
 use rusqlite::{params, Connection};
 
 pub const SCHEMA_VERSION: i64 = 1;
+
+/// Seconds since the Unix epoch, for `added_at`.
+fn now_unix() -> Result<i64, String> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| format!("cannot read clock: {e}"))
+        .map(|d| d.as_secs() as i64)
+}
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -150,10 +163,7 @@ impl Store {
             .conn
             .transaction()
             .map_err(|e| format!("cannot start transaction: {e}"))?;
-        let added_at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| format!("cannot read clock: {e}"))?
-            .as_secs() as i64;
+        let added_at = now_unix()?;
         tx.execute(
             "INSERT OR IGNORE INTO tracks (name, hashes, added_at) VALUES (?1, 0, ?2)",
             params![name, added_at],
@@ -196,6 +206,35 @@ impl Store {
         tx.commit()
             .map_err(|e| format!("cannot commit add of {name}: {e}"))?;
         Ok(info)
+    }
+
+    /// Refresh `added_at` for the given tracks to now, so a track
+    /// that keeps matching does not expire. `added_at` is a
+    /// historical name: it records when the track was last seen
+    /// (added, or matched since), not when it was first added.
+    /// The caller prunes by `added_at`, so this is what keeps a
+    /// still-airing clip in the database.
+    pub fn touch_tracks(&mut self, ids: &[i64]) -> Result<(), String> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let now = now_unix()?;
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("cannot start touch transaction: {e}"))?;
+        {
+            let mut stmt = tx
+                .prepare("UPDATE tracks SET added_at = ?1 WHERE id = ?2")
+                .map_err(|e| format!("cannot prepare touch: {e}"))?;
+            for &id in ids {
+                stmt.execute(params![now, id])
+                    .map_err(|e| format!("cannot touch track {id}: {e}"))?;
+            }
+        }
+        tx.commit()
+            .map_err(|e| format!("cannot commit touch: {e}"))?;
+        Ok(())
     }
 
     /// All stored tracks, in insertion order, as Python's `list`
@@ -357,6 +396,34 @@ mod tests {
         assert!(store.list_tracks().unwrap().is_empty());
         // The hashes went with the track: no hits remain.
         assert!(store.hits_for_query(&hashes).unwrap().is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn touch_refreshes_added_at() {
+        let path = tmp_db("touch");
+        let mut store = Store::create(&path, 11025).unwrap();
+        store.add_track("a.mp3", &[(0, 11)]).unwrap();
+        let id = store.list_tracks().unwrap()[0].id;
+        // Backdate the track, then touch it: `added_at` must come
+        // forward to about now.
+        store
+            .conn
+            .execute("UPDATE tracks SET added_at = 1000 WHERE id = ?1", [id])
+            .unwrap();
+        store.touch_tracks(&[id]).unwrap();
+        let added_at: i64 = store
+            .conn
+            .query_row(
+                "SELECT added_at FROM tracks WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(added_at > 1000);
+        assert!(now_unix().unwrap() - added_at < 60);
+        // Touching nothing is a no-op.
+        assert!(store.touch_tracks(&[]).is_ok());
         let _ = std::fs::remove_file(&path);
     }
 
